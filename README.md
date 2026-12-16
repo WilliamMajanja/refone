@@ -1,7 +1,8 @@
 # ReFone — Checked refurbished phones, each one unique
 
-**Live URL:** _to be filled after deploy (see GitHub repo description)_
-**GitHub:** https://github.com/kawalsun-ux/refone (owner account per submitter; pushed with the locally logged-in gh account if that account lacks access, re-push after `gh auth login`)
+**Live URL:** https://snappy-oxygen-333hpml.tmp.now (temporary Vercel deployment — claim it below to make permanent; claim link expires with the deployment, so claim promptly and update this line with the claimed project URL)
+**Claim deployment:** https://vercel.com/claim-deployment?code=d3ee7c7c-99c1-4976-8aa0-2544c3e1b035
+**GitHub:** https://github.com/WilliamMajanja/refone — pushed with the locally logged-in `gh` account; transfer to `kawalsun-ux` via repo Settings → Danger Zone → Transfer ownership before submitting.
 
 ## Demo logins (documented demo accounts, not production secrets)
 - Shopper: `shopper@refone.in` / `shopper123`
