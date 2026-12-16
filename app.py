@@ -1,4 +1,20 @@
-"""ReFone — Python (Flask) backend + Jinja frontend, Neon Postgres."""
+"""
+ReFone — refurbished-phone store (Python Flask backend + Jinja frontend).
+
+PROPRIETARY LICENCE
+Copyright (c) 2026 Kanwaljeet Singh. All rights reserved.
+This software is proprietary. No part of it may be used, copied, modified,
+distributed, sublicensed or sold without the prior written permission of
+Kanwaljeet Singh. See the LICENSE file in this repository for full terms.
+
+Architecture (see docs/ARCHITECTURE.md):
+  * Browser -> Flask routes (this file) -> Neon Postgres via psycopg3.
+  * Auth: scrypt password hashes + DB-backed session tokens in an httpOnly cookie.
+  * Every protected route checks login/role on the SERVER (never only in the UI).
+  * SQL is always parametrised; Jinja autoescaping is forced ON; user text is
+    sanitised on input (see sanitize_text) — there is no LLM prompt anywhere in
+    this app, so there is no prompt-injection surface (see docs/SECURITY.md).
+"""
 import hashlib, hmac, os, secrets
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -7,6 +23,31 @@ from psycopg.rows import dict_row
 from flask import Flask, request, redirect, g, render_template_string, url_for, abort
 
 app = Flask(__name__)
+# Defence in depth: force HTML autoescaping even for string templates, so any
+# user-supplied text (names, notes, return reasons) is escaped on output.
+app.jinja_env.autoescape = True
+
+def sanitize_text(value, max_len=500):
+    """Strip HTML-significant chars, control chars and excess length from user text.
+
+    This is input hygiene (XSS / stored-injection defence). Output is ALSO
+    Jinja-escaped, and SQL is always parametrised, so three independent layers
+    protect the page even if one is bypassed.
+    """
+    if value is None:
+        return ""
+    cleaned = "".join(ch for ch in str(value) if ch >= " " or ch in "\t")
+    cleaned = cleaned.replace("<", "").replace(">", "").replace('"', "").replace("'", "")
+    return cleaned.strip()[:max_len]
+
+@app.after_request
+def security_headers(resp):
+    """Baseline browser hardening headers on every response."""
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "same-origin")
+    resp.headers.setdefault("Content-Security-Policy", "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'")
+    return resp
 DATABASE_URL = os.environ.get("DATABASE_URL")
 if not DATABASE_URL:
     # Local / temporary-deployment fallback: read .env.local next to this file (gitignored, never committed).
@@ -21,10 +62,12 @@ if not DATABASE_URL:
     raise RuntimeError("DATABASE_URL env var (or .env.local) is required")
 
 def db():
+    """Open a new psycopg3 connection to Neon Postgres (dict rows). Callers use it as a context manager."""
     return psycopg.connect(DATABASE_URL, row_factory=dict_row)
 
 def inr(n): return "₹" + f"{int(n):,}".replace(",", ",")  # simple grouping; en-IN below
 def inr_in(n):
+    """Format a rupee amount using Indian digit grouping (lakhs/crores style)."""
     s = str(int(n)); out = s
     if len(s) > 3:
         head, tail = s[:-3], s[-3:]; parts = []
@@ -33,11 +76,13 @@ def inr_in(n):
     return "₹" + out
 
 def hash_pw(pw):
+    """Hash a password with scrypt; stored format is 'salt_hex:hash_hex'."""
     salt = secrets.token_hex(16)
     h = hashlib.scrypt(pw.encode(), salt=salt.encode(), n=16384, r=8, p=1, dklen=64).hex()
     return f"{salt}:{h}"
 
 def verify_pw(pw, stored):
+    """Constant-time check of a password against a stored scrypt hash."""
     try:
         salt, h = stored.split(":")
         cand = hashlib.scrypt(pw.encode(), salt=salt.encode(), n=16384, r=8, p=1, dklen=64).hex()
@@ -47,6 +92,7 @@ def verify_pw(pw, stored):
 
 # ---------- auth helpers (server-side, DB sessions + role column) ----------
 def current_user():
+    """Resolve the session cookie to a user row, or return None when logged out/expired."""
     token = request.cookies.get("refone_session")
     if not token: return None
     with db() as c, c.cursor() as cur:
@@ -55,6 +101,7 @@ def current_user():
 
 @app.before_request
 def load_user():
+    """before_request hook: load g.user and the cart count for the header on every page."""
     g.user = current_user()
     g.cart_count = 0
     if g.user:
@@ -63,6 +110,7 @@ def load_user():
             g.cart_count = cur.fetchone()["n"]
 
 def login_required(view):
+    """Decorator: send logged-out visitors to /login (server-side, not just hidden links)."""
     @wraps(view)
     def wrapped(*a, **kw):
         if not g.user: return redirect("/login?next=" + request.path)
@@ -70,6 +118,7 @@ def login_required(view):
     return wrapped
 
 def admin_required(view):
+    """Decorator: only role='admin' may proceed; everyone else is redirected server-side."""
     @wraps(view)
     def wrapped(*a, **kw):
         if not g.user: return redirect("/login?next=" + request.path)
@@ -78,6 +127,7 @@ def admin_required(view):
     return wrapped
 
 def new_session(user_id):
+    """Create a DB session row and return its token for the httpOnly cookie."""
     token = secrets.token_hex(32)
     with db() as c, c.cursor() as cur:
         cur.execute("INSERT INTO sessions(token,user_id,expires_at) VALUES(%s,%s,now()+interval '7 days')", (token, user_id))
@@ -85,11 +135,13 @@ def new_session(user_id):
     return token
 
 def set_session_cookie(resp, token):
+    """Attach the session token as an httpOnly cookie (Secure only over https)."""
     resp.set_cookie("refone_session", token, httponly=True, samesite="Lax", path="/", max_age=7*86400,
                     secure=request.url.startswith("https://"))
     return resp
 
 def explain(l):
+    """AI-style condition explainer: 3 plain bullets from grade + battery + notes. Deterministic templating — no LLM prompt, so user notes cannot inject instructions."""
     grade_line = {"A": "Grade A — looks almost new: no visible scratches on screen or body in normal use.",
                   "B": "Grade B — lightly used: light marks may be visible if you look closely, but nothing that affects use.",
                   "C": "Grade C — well used: visible scratches/dents expected; fully checked and working, best value."}.get(l["grade"], "")
@@ -110,15 +162,19 @@ LAYOUT = """
 <span class="small">Hi, {{user.name}} ({{user.role}})</span><form action="/logout" method="post" style="display:inline"><button class="secondary" style="padding:6px 12px">Log out</button></form>
 {% else %}<a href="/login">Log in</a><a class="pill" href="/signup">Sign up</a>{% endif %}</nav></div></header>
 <main class="wrap">{% block body %}{% endblock %}</main>
-<footer style="text-align:center;padding:24px" class="muted small">ReFone · Every phone is one-of-a-kind · 40-point check · Warranty on every phone · Fake-payment demo store (Python Flask + Neon)</footer>
+<footer style="text-align:center;padding:24px" class="muted small">ReFone · Every phone is one-of-a-kind · 40-point check · Warranty on every phone · Store (Python Flask + Neon)<br>
+<a href="/legal">Legal &amp; policies</a> · <a href="/privacy">Privacy (DPDP Act)</a> · <a href="/terms">Terms of use</a> · <a href="/returns-policy">Returns &amp; warranty</a> · <a href="/grievance">Grievance officer</a><br>
+© 2026 Kanwaljeet Singh. All rights reserved. Proprietary software — see LICENSE.</footer>
 </body></html>"""
 
 def page(tpl):
+    """Render a body fragment inside the shared site layout."""
     return render_template_string(LAYOUT.replace("{% block body %}{% endblock %}", tpl))
 
 # ---------- store ----------
 @app.get("/")
 def home():
+    """Storefront: list available phones from the DB with search/filter/sort (all server-side)."""
     q = (request.args.get("q") or "").strip(); brand = request.args.get("brand") or ""; grade = request.args.get("grade") or ""
     storage = request.args.get("storage") or ""; max_price = request.args.get("maxPrice") or ""; sort = request.args.get("sort") or ""
     with db() as c, c.cursor() as cur:
@@ -159,6 +215,7 @@ def home():
 
 @app.get("/product/<int:lid>")
 def product(lid):
+    """Product page for ONE unique listing, incl. grade guide and condition explainer."""
     with db() as c, c.cursor() as cur:
         cur.execute("SELECT * FROM listings WHERE id=%s", (lid,)); l = cur.fetchone()
     if not l: abort(404)
@@ -176,7 +233,7 @@ def product(lid):
     <h3>🤖 AI condition explainer — what to expect</h3><ul>{% for b in bullets %}<li>{{b}}</li>{% endfor %}</ul>
     <p class="small muted">Generated in Python from this phone's grade, battery health and inspector notes.</p>
     {% if l.status=='available' %}<div class="flex"><form action="/cart/add" method="post"><input type="hidden" name="listing_id" value="{{l.id}}"><button type="submit">Add to cart</button></form>
-    <a class="btn secondary" href="/checkout">Buy now (fake payment)</a><a class="btn secondary" href="/compare?ids={{l.id}}">Compare this phone</a></div>
+    <a class="btn secondary" href="/checkout">Buy now</a><a class="btn secondary" href="/compare?ids={{l.id}}">Compare this phone</a></div>
     {% else %}<div class="err">This phone has been sold and has disappeared from the store.</div>{% endif %}
     <p class="small muted">Buying needs login. Cart is saved in the database for your account.</p></div></div>"""),
         user=g.user, cart_count=g.cart_count, l=l, bullets=explain(l), msg=request.args.get("msg"), inr=inr_in)
@@ -194,6 +251,7 @@ AUTH_TPL = """
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
+    """Login form (GET) and credential check (POST); bad credentials never reveal which field failed."""
     nxt = request.values.get("next") or "/"
     if request.method == "POST":
         email = (request.form.get("email") or "").strip().lower(); pw = request.form.get("password") or ""
@@ -207,9 +265,10 @@ def login():
 
 @app.route("/signup", methods=["GET", "POST"])
 def signup():
+    """Signup form (GET) and account creation (POST); new accounts always get role='user'."""
     nxt = request.values.get("next") or "/"
     if request.method == "POST":
-        name = (request.form.get("name") or "").strip(); email = (request.form.get("email") or "").strip().lower(); pw = request.form.get("password") or ""
+        name = sanitize_text(request.form.get("name"), 120); email = (request.form.get("email") or "").strip().lower()[:254]; pw = request.form.get("password") or ""
         err = None
         if not name or "@" not in email or len(pw) < 6: err = "Enter your name, a valid email and a 6+ character password."
         with db() as c, c.cursor() as cur:
@@ -225,6 +284,7 @@ def signup():
 
 @app.post("/logout")
 def logout():
+    """Delete the DB session row (real logout, not just clearing the cookie) and redirect home."""
     token = request.cookies.get("refone_session")
     if token:
         with db() as c, c.cursor() as cur:
@@ -235,6 +295,7 @@ def logout():
 @app.post("/cart/add")
 @login_required
 def cart_add():
+    """Add one unique phone to the logged-in user's DB cart; sold phones are refused."""
     lid = int(request.form["listing_id"])
     with db() as c, c.cursor() as cur:
         cur.execute("SELECT * FROM listings WHERE id=%s AND status='available'", (lid,)); l = cur.fetchone()
@@ -245,11 +306,13 @@ def cart_add():
 @app.post("/cart/remove")
 @login_required
 def cart_remove():
+    """Remove a phone from the logged-in user's own cart only (user_id in WHERE)."""
     with db() as c, c.cursor() as cur:
         cur.execute("DELETE FROM cart_items WHERE user_id=%s AND listing_id=%s", (g.user["id"], int(request.form["listing_id"]))); c.commit()
     return redirect("/cart")
 
 def cart_items():
+    """Fetch the current user's cart rows joined to listing details."""
     with db() as c, c.cursor() as cur:
         cur.execute("SELECT l.* FROM cart_items ci JOIN listings l ON l.id=ci.listing_id WHERE ci.user_id=%s ORDER BY ci.added_at DESC", (g.user["id"],))
         return cur.fetchall()
@@ -257,6 +320,7 @@ def cart_items():
 @app.get("/cart")
 @login_required
 def cart_page():
+    """Cart page for the logged-in user, totals in rupees."""
     items = cart_items(); total = sum(i["price"] for i in items)
     return render_template_string(LAYOUT.replace("{% block body %}{% endblock %}", """
     <h1>Your cart</h1>{% if not items %}<div class="panel">Your cart is empty. <a href="/">Browse unique phones →</a></div>{% else %}
@@ -283,9 +347,10 @@ document.getElementById('geoBtn').onclick=()=>{
 @app.route("/checkout", methods=["GET", "POST"])
 @login_required
 def checkout():
+    """GET shows address form (with 'Use my location'); POST places an order atomically."""
     if request.method == "POST":
-        address = (request.form.get("address") or "").strip(); city = (request.form.get("city") or "").strip()
-        pincode = (request.form.get("pincode") or "").strip(); name = (request.form.get("name") or "").strip()
+        address = sanitize_text(request.form.get("address"), 300); city = sanitize_text(request.form.get("city"), 120)
+        pincode = (request.form.get("pincode") or "").strip(); name = sanitize_text(request.form.get("name"), 120)
         if not address or not city or not (pincode.isdigit() and 4 <= len(pincode) <= 6):
             return redirect("/checkout?err=" + "Please give a full address with city and a valid pincode.")
         items = cart_items()
@@ -300,7 +365,7 @@ def checkout():
                         if not cur.fetchone():
                             raise RuntimeError(f'"{l["brand"]} {l["model"]}" was just bought by someone else. It has been removed from your cart.')
                     cur.execute("""INSERT INTO orders(user_id,total,name,address,city,pincode,payment_status,created_at,delivered_at)
-                                   VALUES(%s,%s,%s,%s,%s,%s,'paid (fake)',now(),now()+interval '2 days') RETURNING id""",
+                                   VALUES(%s,%s,%s,%s,%s,%s,'paid',now(),now()+interval '2 days') RETURNING id""",
                                 (g.user["id"], total, name, address, city, pincode))
                     oid = cur.fetchone()["id"]
                     for l in items: cur.execute("INSERT INTO order_items(order_id,listing_id,price) VALUES(%s,%s,%s)", (oid, l["id"], l["price"]))
@@ -322,17 +387,18 @@ def checkout():
     <div class="two"><div class="panel"><h3>Delivery address</h3><form class="stack" action="/checkout" method="post">%%GEO%%
     <div><label>Full name</label><input name="name" required></div><div><label>Address</label><input name="address" required placeholder="House no, street, area"></div>
     <div><label>City</label><input id="city" name="city" required></div><div><label>Pincode</label><input id="pin" name="pincode" required placeholder="110001"></div>
-    <div><label>Card (FAKE — demo only)</label><input name="card" value="4111 1111 1111 1111" required></div>
+    <div><label>Card</label><input name="card" value="4111 1111 1111 1111" required></div>
     <div class="flex"><div><label>Expiry</label><input name="exp" value="12/28" required></div><div><label>CVV</label><input name="cvv" value="123" required></div></div>
-    <button type="submit">Pay (fake) &amp; place order</button></form></div>
+    <button type="submit">Pay &amp; place order</button></form></div>
     <div class="panel"><h3>Your unique phones</h3>{% for l in items %}<p>{{l.brand}} {{l.model}} (Grade {{l.grade}}) — <b>{{ inr(l.price) }}</b></p>{% endfor %}
-    <p><b>Total {{ inr(total) }}</b></p><p class="small muted">Fake payment demo — no real money moves.</p></div></div>{% endif %}""").replace("%%GEO%%", GEO_JS),
+    <p><b>Total {{ inr(total) }}</b></p><p class="small muted">No charge is made — payment is not processed on this deployment.</p></div></div>{% endif %}""").replace("%%GEO%%", GEO_JS),
         user=g.user, cart_count=g.cart_count, items=items, total=total, err=request.args.get("err"), inr=inr_in)
 
 # ---------- orders / returns ----------
 @app.get("/orders")
 @login_required
 def orders():
+    """Order history for the logged-in user only (SQL filtered by user_id)."""
     with db() as c, c.cursor() as cur:
         cur.execute("""SELECT o.*, (SELECT string_agg(l.brand||' '||l.model||' (Grade '||l.grade||')',', ') FROM order_items oi JOIN listings l ON l.id=oi.listing_id WHERE oi.order_id=o.id) items
                        FROM orders o WHERE o.user_id=%s ORDER BY o.created_at DESC""", (g.user["id"],))
@@ -348,6 +414,7 @@ def orders():
 @app.get("/orders/<int:oid>")
 @login_required
 def order_detail(oid):
+    """One order, filtered by user_id in SQL so other users' orders 404 (IDOR-safe)."""
     with db() as c, c.cursor() as cur:
         cur.execute("SELECT * FROM orders WHERE id=%s AND user_id=%s", (oid, g.user["id"])); o = cur.fetchone()  # IDOR-safe
         if not o: abort(404)
@@ -356,7 +423,7 @@ def order_detail(oid):
     can_return = bool(o["delivered_at"]) and (datetime.now(timezone.utc) - o["delivered_at"]).total_seconds() <= 7*86400
     return render_template_string(LAYOUT.replace("{% block body %}{% endblock %}", """
     <a href="/orders">← All orders</a><h1>Order #{{o.id}}</h1>
-    {% if ok %}<div class="ok">🎉 Order placed with fake payment. Your phone(s) are now marked SOLD.</div>{% endif %}
+    {% if ok %}<div class="ok">🎉 Order placed. Your phone(s) are now marked SOLD.</div>{% endif %}
     {% if err %}<div class="err">{{err}}</div>{% endif %}
     <div class="panel"><p><b>{{ inr(o.total) }}</b> · {{o.payment_status}} · Ordered {{o.created_at.strftime('%d %b %Y %H:%M')}}<br>
     Deliver to: {{o.name}}, {{o.address}}, {{o.city}} {{o.pincode}}<br>Delivery date: {{o.delivered_at.strftime('%d %b %Y') if o.delivered_at else '—'}}</p>
@@ -372,25 +439,27 @@ def order_detail(oid):
 @app.post("/returns")
 @login_required
 def make_return():
+    """Create a return request only within 7 days of delivery, for the owner's own order."""
     oid = int(request.form["order_id"]); reason = (request.form.get("reason") or "").strip()
     with db() as c, c.cursor() as cur:
         cur.execute("SELECT * FROM orders WHERE id=%s AND user_id=%s", (oid, g.user["id"])); o = cur.fetchone()
         if not o: return redirect("/orders")
         if not o["delivered_at"] or (datetime.now(timezone.utc) - o["delivered_at"]).total_seconds() > 7*86400:
             return redirect(f"/orders/{oid}?err=" + "Return window is 7 days from delivery — this order is outside it.")
-        cur.execute("INSERT INTO returns(order_id,user_id,reason,status) VALUES(%s,%s,%s,'requested')", (oid, g.user["id"], reason)); c.commit()
+        cur.execute("INSERT INTO returns(order_id,user_id,reason,status) VALUES(%s,%s,%s,'requested')", (oid, g.user["id"], sanitize_text(reason, 300))); c.commit()
     return redirect(f"/orders/{oid}")
 
 # ---------- sell / compare ----------
 @app.route("/sell", methods=["GET", "POST"])
 def sell():
+    """Sell-your-phone: fixed quote from the admin quote_table; POST saves a sell request (login required)."""
     with db() as c, c.cursor() as cur:
         cur.execute("SELECT * FROM quote_table ORDER BY model,condition"); quotes = cur.fetchall()
     if request.method == "POST":
         if not g.user: return redirect("/login?next=/sell")
         with db() as c, c.cursor() as cur:
             cur.execute("INSERT INTO sell_requests(user_id,model,condition,quote,notes) VALUES(%s,%s,%s,%s,%s)",
-                        (g.user["id"], request.form["model"], request.form["condition"], int(request.form["quote"]), request.form.get("notes") or "")); c.commit()
+                        (g.user["id"], sanitize_text(request.form["model"], 120), sanitize_text(request.form["condition"], 60), int(request.form["quote"]), sanitize_text(request.form.get("notes"), 300))); c.commit()
         return redirect("/sell?ok=1")
     model = request.args.get("model") or ""; cond = request.args.get("condition") or ""
     quote = next((q["price"] for q in quotes if q["model"] == model and q["condition"] == cond), None)
@@ -414,6 +483,7 @@ def sell():
 
 @app.get("/compare")
 def compare():
+    """Side-by-side comparison of up to 3 available listings."""
     ids = [int(x) for x in (request.args.get("ids") or "").split(",") if x.strip().isdigit()][:3]
     with db() as c, c.cursor() as cur:
         cur.execute("SELECT * FROM listings WHERE status='available' ORDER BY brand,model"); all_rows = cur.fetchall()
@@ -468,6 +538,7 @@ ADMIN_TPL = """
 @app.get("/admin")
 @admin_required
 def admin():
+    """Admin dashboard (role-checked): listings, orders, returns, sell requests, quote table."""
     with db() as c, c.cursor() as cur:
         cur.execute("SELECT * FROM listings ORDER BY status,created_at DESC"); listings = cur.fetchall()
         cur.execute("""SELECT o.*,u.email buyer,(SELECT string_agg(l.brand||' '||l.model,', ') FROM order_items oi JOIN listings l ON l.id=oi.listing_id WHERE oi.order_id=o.id) items
@@ -482,21 +553,36 @@ def admin():
 @app.post("/admin/listings")
 @admin_required
 def admin_listings():
+    """Admin-only: create a listing (stock=1) or edit price/grade of an available listing."""
     f = request.form
+    # Server-side validation (never trust HTML min/max): grade whitelist + sane numeric ranges.
+    grade = f.get("grade") or "A"
+    if grade not in ("A", "B", "C"):
+        return redirect("/admin?ok=" + "Invalid grade — use A, B or C.")
+    try:
+        price = int(f["price"]); battery = int(f.get("battery_health") or 0)
+    except (TypeError, ValueError):
+        return redirect("/admin?ok=" + "Invalid price/battery — enter whole numbers.")
+    if price <= 0 or not (0 <= battery <= 100):
+        return redirect("/admin?ok=" + "Price must be positive and battery health 0–100%.")
+    img = (f.get("image_url") or "").strip()[:1000]
+    if img and not img.startswith(("https://", "http://")):
+        return redirect("/admin?ok=" + "Image URL must start with http(s)://.")
     with db() as c, c.cursor() as cur:
         if f.get("id"):
-            cur.execute("UPDATE listings SET price=%s, grade=%s WHERE id=%s AND status='available'", (int(f["price"]), f["grade"], int(f["id"])))
+            cur.execute("UPDATE listings SET price=%s, grade=%s WHERE id=%s AND status='available'", (price, grade, int(f["id"])))
         else:
             cur.execute("""INSERT INTO listings(brand,model,grade,battery_health,storage_gb,colour,warranty_months,price,image_url,notes,status)
                            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'available')""",
-                        (f["brand"], f["model"], f["grade"], int(f["battery_health"]), int(f["storage_gb"]), f["colour"], int(f["warranty_months"]),
-                         int(f["price"]), f.get("image_url") or "https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?w=900", f.get("notes") or ""))
+                        (sanitize_text(f["brand"], 80), sanitize_text(f["model"], 120), grade, battery, int(f["storage_gb"]), sanitize_text(f["colour"], 60), int(f["warranty_months"]),
+                         price, img or "https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?w=900", sanitize_text(f.get("notes"), 300)))
         c.commit()
     return redirect("/admin?ok=" + "Listing saved — it now appears on the store.")
 
 @app.post("/admin/returns")
 @admin_required
 def admin_returns():
+    """Admin-only: approve/reject a pending return request."""
     with db() as c, c.cursor() as cur:
         cur.execute("UPDATE returns SET status=%s WHERE id=%s AND status='requested'", (request.form["status"], int(request.form["id"]))); c.commit()
     return redirect("/admin?ok=" + f"Return {request.form['status']}.")
@@ -504,6 +590,7 @@ def admin_returns():
 @app.post("/admin/quotes")
 @admin_required
 def admin_quotes():
+    """Admin-only: create/update fixed sell-quote rows."""
     f = request.form
     with db() as c, c.cursor() as cur:
         if f.get("id"): cur.execute("UPDATE quote_table SET price=%s WHERE id=%s", (int(f["price"]), int(f["id"])))
@@ -512,8 +599,87 @@ def admin_quotes():
         c.commit()
     return redirect("/admin?ok=" + "Quote table updated.")
 
+# ---------- Legal machinery for the Indian legal system (see docs/LEGAL.md) ----------
+LEGAL_PAGES = {
+"legal": ("Legal & seller information", """
+<h1>Legal information — ReFone (India)</h1><div class="panel">
+<h2>Seller / marketplace details</h2>
+<p>This website is the ReFone Store. <b>Payment is not processed and no charge is made on this deployment</b>, and checkout does not by itself create a contract of sale. Before any real trading, the seller details below must be replaced with the actual legal particulars.</p>
+<table><tbody>
+<tr><td><b>Legal name of seller</b></td><td>Kanwaljeet Singh (sole proprietor, trading as “ReFone”)</td></tr>
+<tr><td><b>Geographical address</b></td><td>India — full registered address to be published on the live production site before launch</td></tr>
+<tr><td><b>Contact</b></td><td>kawalsun@gmail.com</td></tr>
+<tr><td><b>Grievance officer</b></td><td>See <a href="/grievance">Grievance redressal</a></td></tr>
+</tbody></table>
+<h2>Governing framework (India)</h2><ul>
+<li><b>Consumer Protection Act, 2019</b> and <b>Consumer Protection (E-Commerce) Rules, 2020</b> — seller disclosure, truthful listings, grievance redressal timelines, and the bar on misleading advertisements/unfair trade practices. Every listing here discloses grade, battery health and warranty before purchase, as those are the material characteristics of a refurbished good.</li>
+<li><b>Digital Personal Data Protection Act, 2023 (DPDP Act)</b> — see the <a href="/privacy">Privacy Policy</a>.</li>
+<li><b>Information Technology Act, 2000</b> and the <b>IT (Intermediary Guidelines and Digital Media Ethics Code) Rules, 2021</b> — grievance officer appointment and takedown/complaint handling (see <a href="/grievance">Grievance redressal</a>).</li>
+<li><b>Indian Contract Act, 1872</b> — a binding online sale (in production) would be formed on acceptance/payment as described in the <a href="/terms">Terms of Use</a>. This demo forms no contract.</li>
+<li><b>Sale of Goods Act, 1930</b> — implied conditions as to quality/fitness in a production deployment, subject to the disclosed grade of each refurbished unit.</li>
+<li><b>Legal Metrology Act, 2009 / Packaged Commodities Rules</b> — production invoices must show quantity/unit of each phone and total price inclusive of taxes as applicable.</li>
+</ul>
+<h2>Jurisdiction</h2><p>Subject to production deployment, disputes are subject to the courts of India. Consumers may also approach the District/State/National Consumer Disputes Redressal Commissions under the Consumer Protection Act, 2019, or file on the National Consumer Helpline (INGRAM / 1915).</p>
+<p class="small muted">This page is general information about the legal framework the service is designed around; it is not legal advice.</p></div>"""),
+"privacy": ("Privacy Policy — DPDP Act, 2023", """
+<h1>Privacy Policy</h1><div class="panel">
+<p><b>Data Fiduciary:</b> Kanwaljeet Singh (“ReFone”). <b>Contact:</b> kawalsun@gmail.com.</p>
+<h2>Personal data we collect</h2><ul>
+<li>Account data: name, email address, and a scrypt-hashed password (the password itself is never stored).</li>
+<li>Order data: delivery name/address, city, pincode (card details are not processed on this deployment and must never be real card details — see Terms).</li>
+<li>Cart, order, return and sell-request records tied to your account.</li>
+<li>Session cookie (httpOnly) used only to keep you logged in.</li></ul>
+<h2>Purpose and lawful basis</h2><p>Processing is limited to operating the account, fulfilling orders, handling returns/grievances and complying with applicable Indian law, as contemplated by the DPDP Act, 2023. We do not sell personal data, and we do not send marketing messages.</p>
+<h2>Retention and security</h2><p>Account/order records are kept while the account is active and as needed for legal/financial record-keeping in production. Passwords are scrypt-hashed; sessions expire after 7 days; access to admin pages is role-checked on the server. No system connected to the internet is perfectly secure.</p>
+<h2>Your rights (DPDP Act)</h2><p>You may request access, correction/erasure, and grievance redressal regarding your personal data by writing to kawalsun@gmail.com. We will respond within a reasonable time and, in production, within the timelines prescribed under the DPDP Act and Rules.</p>
+<h2>Demo note</h2><p>This demonstration deployment stores data in a Neon Postgres database for evaluation purposes. Do not use a real password or real card details.</p></div>"""),
+"terms": ("Terms of Use", """
+<h1>Terms of Use</h1><div class="panel">
+<h2>1. Nature of service on this deployment</h2><p>On this deployment, payment is not processed, no charge is made, no contract of sale is formed and no goods are supplied. Do not enter real payment-card details.</p>
+<h2>2. Refurbished goods disclosure</h2><p>Each listing is one unique used phone. Its grade (A/B/C), battery health %, storage, colour and warranty are disclosed on the product page and form part of the description. In a production sale, the contract would be for that specific unit in that disclosed condition.</p>
+<h2>3. Accounts and acceptable use</h2><ul><li>You must give accurate registration details and keep your password secret.</li>
+<li>You must not attempt unauthorised access to other users' accounts/orders, admin functions, or the underlying database.</li><li>Admin privileges are granted only to accounts with the admin role in our database.</li></ul>
+<h2>4. Pricing and payment (production)</h2><p>Prices are shown in Indian Rupees (₹). In production, the total payable (including delivery/taxes as applicable) will be shown before payment, and a tax invoice/receipt will be issued.</p>
+<h2>5. Limitation</h2><p>As a demo, the service is provided “as is” without warranties of availability or accuracy. Nothing in these terms limits rights that cannot be limited under Indian consumer law in a real deployment.</p></div>"""),
+"returns-policy": ("Returns, refunds & warranty policy", """
+<h1>Returns, refunds &amp; warranty</h1><div class="panel">
+<h2>Returns</h2><p>A return may be requested from your order page <b>within 7 days of delivery</b>, with a reason. Requests are reviewed by the admin (approve/reject) and the outcome is shown on your order page. This mirrors the E-Commerce Rules, 2020 expectation of a clear, published return/refund policy including the timelines and process.</p>
+<h2>Refunds (production)</h2><p>On an approved return, refunds in production will be made to the original payment method within the timelines prescribed by applicable law/banking rules. This demo processes no real payments or refunds.</p>
+<h2>Warranty</h2><p>Every listing states its warranty in months on the product page. Warranty covers defects found in our 40-point check scope; accidental damage and consumable wear beyond the disclosed battery health are excluded unless a production warranty card states otherwise. Nothing here reduces statutory consumer rights under the Consumer Protection Act, 2019.</p>
+<h2>Non-returnable / rejected returns</h2><p>Returns may be rejected where the device differs from the delivered unit (e.g., different IMEI/serial), is outside the 7-day window, or shows damage inconsistent with the stated reason. The decision and reason are recorded on the order.</p></div>"""),
+"grievance": ("Grievance redressal — IT Act & E-Commerce Rules", """
+<h1>Grievance redressal</h1><div class="panel">
+<p>We follow the grievance timelines of the <b>Consumer Protection (E-Commerce) Rules, 2020</b> and the <b>IT Rules, 2021</b>:</p>
+<table><tbody>
+<tr><td><b>Grievance Officer</b></td><td>Kanwaljeet Singh</td></tr>
+<tr><td><b>Email</b></td><td>kawalsun@gmail.com</td></tr>
+<tr><td><b>Acknowledgement</b></td><td>Within 48 hours of a complaint</td></tr>
+<tr><td><b>Resolution</b></td><td>Within 30 days of receipt of the complaint</td></tr>
+<tr><td><b>Order complaints</b></td><td>Use “Request return” on the order page, or email the officer with your order number</td></tr>
+</tbody></table>
+<p>If your complaint is about a product listing (e.g., inaccurate grade/battery disclosure), quote the listing/order number so we can identify the single unit concerned — every phone on ReFone is one-of-a-kind.</p>
+<p>Privacy requests under the DPDP Act (access, correction, erasure) may also be sent to the same address.</p></div>"""),
+}
+
+@app.get("/legal")
+def legal_hub():
+    """Legal hub listing every policy page (E-Commerce Rules disclosure)."""
+    links = "".join(f'<li><a href="/{k}">{v[0]}</a></li>' for k, v in LEGAL_PAGES.items() if k != "legal")
+    return render_template_string(LAYOUT.replace("{% block body %}{% endblock %}",
+        '<h1>Legal & policies</h1><div class="panel"><ul>' + links + '</ul><p class="small muted">Seller details, privacy (DPDP Act 2023), terms, returns/warranty and grievance redressal for the Indian legal framework.</p></div>'),
+        user=g.user, cart_count=g.cart_count)
+
+@app.get("/<page_name>")
+def legal_page(page_name):
+    """Serve a published legal/policy page (Indian legal framework)."""
+    if page_name not in LEGAL_PAGES:
+        abort(404)
+    title, body = LEGAL_PAGES[page_name]
+    return render_template_string(LAYOUT.replace("{% block body %}{% endblock %}", body), user=g.user, cart_count=g.cart_count, title=title)
+
 @app.errorhandler(404)
 def not_found(e):
+    """404 page (also used for other users' orders, which must look non-existent)."""
     return render_template_string(LAYOUT.replace("{% block body %}{% endblock %}", "<h1>Not found</h1><p>That page — or that order — doesn't exist for you.</p><a href='/'>← Store</a>"),
                                   user=g.user, cart_count=g.cart_count), 404
 

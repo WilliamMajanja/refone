@@ -11,7 +11,7 @@ Stack: **Python** — Flask backend (`app.py`) + Jinja frontend templates + Neon
 - Auth: passwords hashed with scrypt (node:crypto), sessions are DB rows + httpOnly cookie.
 - Authorization is server-side on EVERY page and action: cart/checkout/orders require login; /admin requires role='admin' even if URL typed directly; orders filtered by user_id in SQL (no IDOR).
 - Cart is DB-backed per user. Unique phones => quantity is always 1; adding twice = friendly message, not qty 2.
-- No real payments. Fake payment only, labelled as such.
+- No real payments. Payment is not processed on this deployment; never collect real card details here.
 - Keep SQL parameterized. No string interpolation of user input.
 - UI: plain English, INR prices, grade guide on product page, mobile responsive.
 

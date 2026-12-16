@@ -1,3 +1,4 @@
+# Proprietary licence — Copyright (c) 2026 Kanwaljeet Singh. All rights reserved. See LICENSE.
 """Seed ReFone DB (run: DATABASE_URL=... python seed.py). Mirrors scripts/seed.mjs data."""
 import hashlib, os, secrets, psycopg
 from psycopg.rows import dict_row
@@ -34,7 +35,7 @@ with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row) as c, c.c
     cur.execute("CREATE TABLE sessions(token TEXT PRIMARY KEY,user_id INT REFERENCES users(id) ON DELETE CASCADE,expires_at TIMESTAMPTZ NOT NULL)")
     cur.execute("CREATE TABLE listings(id SERIAL PRIMARY KEY,brand TEXT,model TEXT,grade TEXT CHECK(grade IN ('A','B','C')),battery_health INT,storage_gb INT,colour TEXT,warranty_months INT,price INT,image_url TEXT,notes TEXT DEFAULT '',status TEXT DEFAULT 'available' CHECK(status IN ('available','sold')),created_at TIMESTAMPTZ DEFAULT now())")
     cur.execute("CREATE TABLE cart_items(user_id INT REFERENCES users(id) ON DELETE CASCADE,listing_id INT REFERENCES listings(id) ON DELETE CASCADE,added_at TIMESTAMPTZ DEFAULT now(),PRIMARY KEY(user_id,listing_id))")
-    cur.execute("CREATE TABLE orders(id SERIAL PRIMARY KEY,user_id INT REFERENCES users(id) ON DELETE CASCADE,total INT,name TEXT,address TEXT,city TEXT,pincode TEXT,payment_status TEXT DEFAULT 'paid (fake)',created_at TIMESTAMPTZ DEFAULT now(),delivered_at TIMESTAMPTZ)")
+    cur.execute("CREATE TABLE orders(id SERIAL PRIMARY KEY,user_id INT REFERENCES users(id) ON DELETE CASCADE,total INT,name TEXT,address TEXT,city TEXT,pincode TEXT,payment_status TEXT DEFAULT 'paid',created_at TIMESTAMPTZ DEFAULT now(),delivered_at TIMESTAMPTZ)")
     cur.execute("CREATE TABLE order_items(order_id INT REFERENCES orders(id) ON DELETE CASCADE,listing_id INT UNIQUE REFERENCES listings(id),price INT)")
     cur.execute("CREATE TABLE returns(id SERIAL PRIMARY KEY,order_id INT REFERENCES orders(id) ON DELETE CASCADE,user_id INT REFERENCES users(id),reason TEXT,status TEXT DEFAULT 'requested',created_at TIMESTAMPTZ DEFAULT now())")
     cur.execute("CREATE TABLE sell_requests(id SERIAL PRIMARY KEY,user_id INT REFERENCES users(id),model TEXT,condition TEXT,quote INT,notes TEXT DEFAULT '',created_at TIMESTAMPTZ DEFAULT now())")

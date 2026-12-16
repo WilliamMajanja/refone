@@ -51,6 +51,18 @@ Seeded with **28 listings, 6 brands** (Apple, Samsung, Google, OnePlus, Xiaomi, 
 11. Sell-your-phone fixed quote matches admin quote table: **Pass**
 12. "Use my location" fills city/pincode (permission-dependent; manual fallback message works): **Pass (with fallback)**
 
+## Brief compliance (Evaluation 1 — ReFone)
+- ✅ Sign up / log in · DB product list · search + filter (brand/grade/storage/price) · product page with grade guide · DB cart per user · checkout (no real money processed) · order history · admin add/edit products
+- ✅ Every listing is one unique phone (stock 1) with grade A/B/C, battery %, colour, storage, warranty months; sold phones disappear; two users cannot buy the same phone (transactional claim)
+- ✅ 28 seeded listings from 6 brands · Grade A under ₹20,000 filter works · admin-added listing appears on store
+
+## Wiki & legal (Indian legal system)
+- Wiki: [Architecture](docs/ARCHITECTURE.md) · [User Guide](docs/USER_GUIDE.md) · [Admin Guide](docs/ADMIN_GUIDE.md) · [Security](docs/SECURITY.md) · [Legal mapping](docs/LEGAL.md)
+- In-app legal machinery (footer of every page): `/legal` seller disclosure (E-Commerce Rules 2020) · `/privacy` (DPDP Act 2023) · `/terms` · `/returns-policy` · `/grievance` (48-hr acknowledgement / 30-day resolution, IT Rules 2021)
+
+## Licence
+Proprietary. Copyright © 2026 Kanwaljeet Singh. All rights reserved. See [LICENSE](LICENSE) — no use, copying or distribution without prior written permission.
+
 ## Run locally
 ```bash
 python3 -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate

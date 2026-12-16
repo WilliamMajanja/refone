@@ -7,7 +7,7 @@
 4. Auth: signup/login with scrypt password hashing, httpOnly session cookie in DB. Server-side role checks on every protected page/action (not just UI hiding).
 5. Store: database-driven list, search + filter by brand/grade/storage/max-price, sort.
 6. Product page: grade guide (A/B/C explained), specs, AI condition explainer (3 plain bullets from grade+battery+notes; calls Neon AI Gateway if configured, rule fallback), Add to cart, Compare (up to 3).
-7. Cart (DB per user, qty forced 1 because each phone is unique), Checkout (fake payment, address + "Use my location" geolocation fill), atomic checkout: transaction marks listings sold so two users cannot buy same phone — loser gets clear error.
+7. Cart (DB per user, qty forced 1 because each phone is unique), Checkout (no real money processed, address + "Use my location" geolocation fill), atomic checkout: transaction marks listings sold so two users cannot buy same phone — loser gets clear error.
 8. Orders: history per user only (IDOR-safe: query filters user_id), return request within 7 days of delivery, admin approve/reject.
 9. Sell your phone: model+condition → fixed quote from admin-set quote_table; submit request.
 10. Admin: add/edit listings, see all orders, manage returns, edit quote table. Server checks role=admin on page and every action.
