@@ -2,7 +2,7 @@
 
 ## Project
 ReFone: refurbished phones store. Every listing is ONE unique phone (stock 1).
-Stack: Next.js App Router + Neon Postgres (`@neondatabase/serverless`). Deployed on Vercel.
+Stack: **Python** — Flask backend (`app.py`) + Jinja frontend templates + Neon Postgres via psycopg3. Deployed on Vercel (Python runtime).
 
 ## Non-negotiable rules
 - Never commit secrets. DATABASE_URL, passwords, keys live only in `.env.local` / Vercel env. `.env*` is gitignored.

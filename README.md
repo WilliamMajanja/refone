@@ -1,7 +1,7 @@
 # ReFone — Checked refurbished phones, each one unique
 
-**Live URL:** https://snappy-oxygen-333hpml.tmp.now (temporary Vercel deployment — claim it below to make permanent; claim link expires with the deployment, so claim promptly and update this line with the claimed project URL)
-**Claim deployment:** https://vercel.com/claim-deployment?code=d3ee7c7c-99c1-4976-8aa0-2544c3e1b035
+**Live URL:** https://spry-crater-yhv0rjj.tmp.now (temporary Vercel **Python** deployment — claim it below to make permanent, then set `DATABASE_URL` in the claimed project's Settings → Environment Variables and redeploy; update this line with the claimed URL)
+**Claim deployment:** https://vercel.com/claim-deployment?code=4c62a346-321d-4242-9618-952b5cd1eaf1
 **GitHub:** https://github.com/WilliamMajanja/refone — pushed with the locally logged-in `gh` account; transfer to `kawalsun-ux` via repo Settings → Danger Zone → Transfer ownership before submitting.
 
 ## Demo logins (documented demo accounts, not production secrets)
@@ -9,11 +9,12 @@
 - Admin: `admin@refone.in` / `admin123`
 
 ## Tech stack
-- **Frontend/backend:** Next.js 15 (App Router, server components + route handlers), React 19
-- **Database:** Neon Postgres (project `refone`, region `aws-ap-southeast-1`), `@neondatabase/serverless` driver, explicit parameterised SQL
-- **Auth:** scrypt password hashing (`node:crypto`), DB-backed sessions + httpOnly cookie, `role` column (`user`/`admin`) checked server-side on every page/action
-- **Hosting:** Vercel (live URL above)
-- **AI condition explainer:** generates 3 plain bullets from grade + battery health + inspector notes (server-side, deterministic fallback wording per grade/battery band)
+- **Frontend:** Python Jinja templates rendered by Flask (`app.py`, inline templates in `LAYOUT`/page strings) + `static/style.css`, plus a small vanilla-JS geolocation snippet on checkout
+- **Backend:** Python 3 Flask (`app.py`) — all routes, auth, cart, checkout transaction, admin actions
+- **Database:** Neon Postgres (project `refone`, region `aws-ap-southeast-1`) via `psycopg` (psycopg3), explicit parameterised SQL
+- **Auth:** scrypt password hashing (`hashlib.scrypt`), DB-backed sessions + httpOnly cookie, `role` column (`user`/`admin`) checked server-side on every page/action (Flask decorators)
+- **Hosting:** Vercel Python runtime (live URL above; root `app.py` is auto-detected as the Flask entrypoint)
+- **AI condition explainer:** Python function generates 3 plain bullets from grade + battery health + inspector notes
 
 ## Database tables
 `users` (role) · `sessions` · `listings` (unique phone, status available/sold) · `cart_items` (per-user, unique listing) · `orders` (+`delivered_at`) · `order_items` · `returns` · `sell_requests` · `quote_table` (admin-set fixed quotes)
@@ -52,9 +53,10 @@ Seeded with **28 listings, 6 brands** (Apple, Samsung, Google, OnePlus, Xiaomi, 
 
 ## Run locally
 ```bash
-npm install
-# put DATABASE_URL=... (Neon) in .env.local
-npm run seed   # creates schema + 28 listings + demo users
-npm run dev
+python3 -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+export DATABASE_URL="postgresql://..."   # Neon connection string (never commit it)
+python seed.py        # creates schema + 28 listings + demo users
+python app.py         # http://localhost:3000  (PORT env to change)
 ```
 Build plan: see `PLAN.md`. Agent rules: see `CLAUDE.md`. Session logs: `logs/`.

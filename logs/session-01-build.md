@@ -5,3 +5,10 @@
 - Seed: 28 listings / 6 brands, admin + shopper demo accounts, quote table, one delivered demo order for returns testing.
 - Verification: npm run build + seed counts + live-URL click-through test list in README.
 - Note: submitter GitHub account is kawalsun-ux; local gh was logged in as another account — repo pushed under whichever account gh allows; re-push as kawalsun-ux if needed.
+
+## Update — switched to Python stack (per submitter requirement)
+- Rebuilt as Python: Flask backend (`app.py`, all routes/APIs, DB sessions, scrypt verified against existing hashes) + Jinja-rendered frontend templates + `static/style.css`.
+- DB driver: psycopg3 against the same Neon Postgres project/schema; `seed.py` reproduces the 28-listing seed.
+- Checkout uses a single psycopg transaction with atomic UPDATE-claim per phone.
+- Re-verified locally on Flask: login, empty-cart block, cart, checkout (sold disappears), second-buyer blocked, admin add/list, shopper admin-denied, IDOR 404, sell quote ₹23,000, AI explainer, Grade A < ₹20k filter.
+- Removed the earlier Next.js implementation from the tree (still in git history).

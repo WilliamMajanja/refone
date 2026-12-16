@@ -18,3 +18,6 @@
 - Next.js + Neon serverless driver; no ORM (explicit SQL is easier to explain in demo).
 - Each listing stock = 1, enforced in DB schema/UI/checkout transaction, not just hidden.
 - Session tokens stored in DB so admin can demo revocation/expiry by deleting a row.
+
+## Amendment (submitter requirement: Python frontend + Python backend)
+Steps 1/4/11 revised: Flask + Jinja Python app instead of Next.js; psycopg3 instead of the JS Neon driver; hashlib.scrypt (compatible with the seeded hashes) instead of node:crypto. All other steps, schema and features unchanged. The Python rebuild was re-verified end-to-end locally before redeploy.
